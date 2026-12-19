@@ -1,7 +1,7 @@
 Package: litedown
 Type: Package
 Title: A Lightweight Version of R Markdown
-Version: 1.0
+Version: 1.1
 Authors@R: c(
     person("Yihui", "Xie", role = c("aut", "cre"), email = "xie@yihui.name", comment = c(ORCID = "0000-0003-0645-5666", URL = "https://yihui.org")),
     person("Tim", "Taylor", role = "ctb", comment = c(ORCID = "0000-0002-8587-7113")),
@@ -21,15 +21,15 @@ Description: Render R Markdown to Markdown (without using 'knitr'), and Markdown
     output formats (the primary formats are HTML and 'LaTeX'). Book and website
     projects of multiple input documents are also supported.
 Depends: R (>= 3.2.0)
-Imports: utils, xfun (>= 0.62)
+Imports: utils, xfun (>= 0.63)
 Suggests: rbibutils, rstudioapi, testit, tinyimg, tinytex
 License: MIT + file LICENSE
 URL: https://github.com/yihui/litedown
 BugReports: https://github.com/yihui/litedown/issues
 Encoding: UTF-8
-Config/roxygen2/version: 8.1.1
+Config/roxygen2/version: 8.1.2
 NeedsCompilation: yes
-Packaged: 2026-11-02 04:22:56 UTC; yihui
+Packaged: 2026-12-18 17:46:55 UTC; yihui
 Author: Yihui Xie [aut, cre] (ORCID: <https://orcid.org/0000-0003-0645-5666>,
     URL: https://yihui.org),
   Tim Taylor [ctb] (ORCID: <https://orcid.org/0000-0002-8587-7113>),
@@ -39,4 +39,4 @@ Author: Yihui Xie [aut, cre] (ORCID: <https://orcid.org/0000-0003-0645-5666>,
   GitHub, Inc. [cph] (Author of the cmark-gfm extensions)
 Maintainer: Yihui Xie <xie@yihui.name>
 Repository: CRAN
-Date/Publication: 2026-11-02 05:20:02 UTC
+Date/Publication: 2026-12-19 01:20:16 UTC

@@ -38,17 +38,17 @@ assert('file_raw() returns a raw file response with a content type', {
 assert('file_size() and file_time() format file metadata', {
   f = tempfile(); writeLines('hello', f)
   on.exit(unlink(f), add = TRUE)
-  (grepl('bytes|KB|B', file_size(f)))
+  (has_match(file_size(f), 'bytes|KB|B'))
   (is.character(file_time(f)))
 })
 
 assert('btn() builds a Markdown link with a .btn-lite class', {
   # a plain label
-  (grepl('[Hi](<u>){.btn-lite}', btn('Hi', 'u'), fixed = TRUE))
+  (has_match(btn('Hi', 'u'), I('[Hi](<u>){.btn-lite}')))
   # a dotted name maps to an icon and adds the name as a class
   b = btn('.save')
-  (grepl('.btn-lite .save', b, fixed = TRUE))
-  (grepl(.icons[['.save']], b, fixed = TRUE))
+  (has_match(b, I('.btn-lite .save')))
+  (has_match(b, I(.icons[['.save']])))
 })
 
 assert('proj_info() classifies a directory as default, book, or site', {
@@ -67,14 +67,35 @@ assert('proj_info() classifies a directory as default, book, or site', {
   (!is.na(pi2$root))
 })
 
+assert('proj_info() searches parent directories and stops at the filesystem root', {
+  d = tempfile(); dir.create(d)
+  owd = getwd()
+  on.exit({ setwd(owd); unlink(d, recursive = TRUE) }, add = TRUE)
+  dir.create(file.path(d, 'sub'))
+  writeLines('site:', file.path(d, '_litedown.yml'))
+  f = file.path(d, 'sub', 'missing', 'page.Rmd')
+  info = proj_info(f)
+  (info$type %==% 'site')
+  (same_path(info$root, d))
+  setwd(file.path(d, 'sub'))
+  (same_path(proj_info('missing/page.Rmd')$root, d))
+
+  root = normalize_path(tempdir())
+  while (!identical(root, parent <- dirname(root))) root = parent
+  (is.list(proj_info('', root)))
+  (is.list(proj_info('', '/')))
+})
+
 assert('dir_page() renders a directory listing to HTML', {
   d = tempfile(); dir.create(d)
   on.exit(unlink(d, recursive = TRUE), add = TRUE)
   writeLines('# Hello', file.path(d, 'index.md'))
   writeLines('x', file.path(d, 'notes.txt'))
   p = as.character(dir_page(d))
-  (any(grepl('<', p)))          # HTML output
-  (any(grepl('index.md', p)))   # lists the files
+  (has_match(p, '<'))          # HTML output
+  (has_match(p, 'index.md'))   # lists the files
+  # plain files are in a .listing block, which scopes listing.css
+  (has_match(p, '<div class="listing">\n<ul>'))
 })
 
 assert('file_resp() sends raw, verbatim, or rendered responses by preview level', {
@@ -86,10 +107,39 @@ assert('file_resp() sends raw, verbatim, or rendered responses by preview level'
   # preview 1: verbatim (source shown in a code block), rendered to HTML
   p1 = file_resp(f, '1')$payload
   (!is.null(p1))
-  (any(grepl('<pre', p1)))
+  (has_match(p1, '<pre'))
   # preview 2: fully rendered markdown (heading becomes <h1>)
   p2 = file_resp(f, '2')$payload
-  (any(grepl('<h1', p2)))
+  (has_match(p2, '<h1'))
+})
+
+assert('file_resp() previews a book index alone (2) or as the whole book (3)', {
+  d = tempfile(); dir.create(d)
+  on.exit(unlink(d, recursive = TRUE), add = TRUE)
+  writeLines(c('book:', '  new_session: false'), file.path(d, '_litedown.yml'))
+  writeLines('# Index', i <- file.path(d, 'index.md'))
+  writeLines('# Other', file.path(d, 'a.md'))
+  in_dir(d, {
+    p2 = file_resp('index.md', '2')$payload
+    p3 = file_resp('index.md', '3')$payload
+  })
+  (has_match(p2, 'Index'))
+  (has_match(p2, !'Other'))
+  (has_match(p3, 'Other'))
+  # the listing offers both buttons for the book index, one for other files
+  l = in_dir(d, dir_page('.'))
+  (has_match(l, 'index.md\\?preview=3'))
+  (has_match(l, 'index.md\\?preview=2'))
+  (has_match(l, I('Run the whole book')))
+  (has_match(l, !'a.md\\?preview=3'))
+  # the toolbar offers both book-index runs, and one run for other files
+  t = in_dir(d, c(
+    dir_title('index.md', '1'), dir_title('index.md', '2'),
+    dir_title('a.md', '1')
+  ))
+  (has_match(t, 'index.md\\?preview=2'))
+  (has_match(t, 'index.md\\?preview=3'))
+  (has_match(t, 'a.md\\?preview=2'))
 })
 
 assert('file_page() injects navigation links at the top of a rendered page', {
@@ -97,7 +147,15 @@ assert('file_page() injects navigation links at the top of a rendered page', {
   on.exit(unlink(d, recursive = TRUE), add = TRUE)
   f = file.path(d, 'a.md'); writeLines('# Hi', f)
   r = file_page(f, '1')
-  (any(grepl('nav-path', r$payload)))
+  (has_match(r$payload, 'nav-path'))
+})
+
+assert('directory pages use .nav-path (not an article .title) as the nav bar', {
+  d = tempfile(); dir.create(d)
+  on.exit(unlink(d, recursive = TRUE), add = TRUE)
+  p = lite_handler(d, list(), NULL, NULL)$payload
+  (has_match(p, '<body>\n<p class="nav-path">'))
+  (has_match(p, !'class="title"'))
 })
 
 assert('lite_handler() dispatches directories and files', {
@@ -115,6 +173,14 @@ assert('req_header() extracts request headers case-insensitively', {
   (req_header(h, 'litedown-data') %==% 'ping')
   (req_header(h, 'nothing') %==% '')
   (req_header(NULL, 'litedown-data') %==% '')
+})
+
+assert('roam_open() passes the requested source and line to the navigation hook', {
+  calls = list()
+  navigate = function(path, line) calls[[length(calls) + 1]] <<- list(path, line)
+  roam_open('chapter.Rmd', list(line = '12'), navigate)
+  roam_open('index.Rmd', list(path = 'chapter.Rmd', line = '3'), navigate)
+  (calls %==% list(list('chapter.Rmd', 12L), list('chapter.Rmd', 3L)))
 })
 
 assert('error_page() escapes the message and links the CSS', {
@@ -146,7 +212,7 @@ assert('catch_page() returns an error page with a traceback and source links', {
   # errors without source references still have a traceback, but no links
   r2 = catch_page(stop('no srcref'), 'a.css')
   (has_match(r2$payload, 'no srcref'))
-  (!any(grepl('?path=', r2$payload, fixed = TRUE)))
+  (has_match(r2$payload, !I('?path=')))
 })
 
 assert('btn() adds default tooltips to icon buttons', {
@@ -166,7 +232,7 @@ assert('new_yaml() and feature_list() build YAML for selected features', {
   y = new_yaml('tabsets')
   (y[1] %==% '---' && y[length(y)] %==% '---')
   (has_match(y, '@tabsets'))
-  (!any(grepl('output', new_yaml())))
+  (has_match(new_yaml(), !'output'))
   # all presets only use known features
   (all(unlist(feature_presets) %in% rownames(assets)))
 })
@@ -193,8 +259,7 @@ assert('dir_page() shows relative-time data, and dims files starting with _', {
   (has_match(p, 'class="listing-tools"'))
 })
 
-# TODO: remove the condition after requiring xfun >= 0.62.8 (`src` in record())
-if ('src' %in% names(formals(xfun::record))) assert('catch_page() links tracebacks to source lines of code chunks in fuse()', {
+assert('catch_page() links tracebacks to source lines of code chunks in fuse()', {
   rmd = tempfile(fileext = '.Rmd')
   on.exit(unlink(rmd), add = TRUE)
   # fuse() the file and return the traceback as (call, link text) pairs
@@ -238,8 +303,8 @@ assert('listing pages only have Run buttons, while file pages have edit and rend
   p = paste(as.character(dir_page(d)), collapse = '\n')
   # one Run button for each of the two documents, none for the text file
   (lengths(gregexpr(ico('.run'), p, fixed = TRUE)) %==% 2L)
-  (!has_match(p, ico('.open')))
-  (!has_match(p, ico('.save')))
+  (has_match(p, !ico('.open')))
+  (has_match(p, !ico('.save')))
   nav = file_page(file.path(d, 'a.Rmd'), '1')$payload
   (has_match(nav, ico('.open')))
   (has_match(nav, ico('.save')))

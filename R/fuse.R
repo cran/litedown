@@ -573,31 +573,56 @@ fiss = function(input, output = '.R', text = NULL) {
   if (is_output_file(output)) write_utf8(res, output) else raw_string(res)
 }
 
+progress_bar = function(input, extra = 0) {
+  out = getOption('litedown.progress.output', stderr())
+  delay = getOption('litedown.progress.delay', 2)
+  start = Sys.time(); shown = FALSE; active = FALSE
+  # Progress has the form "xxx% | input": allow 4 spaces for the percentage
+  # and 3 for the separator, in addition to the input and any extra text.
+  width = 4 + 3 + max(c(0, nchar(input))) + extra
+  clear = paste0('\r', strrep(' ', width), '\r')
+  write = function(x, force = FALSE) {
+    if (force || shown || as.numeric(Sys.time() - start, units = 'secs') > delay) {
+      cat(x, sep = '', file = out)
+      if (!force) shown <<- TRUE
+    }
+  }
+  erase = function() {
+    if (active) write(clear)
+    active <<- FALSE
+  }
+  list(
+    update = function(i, n, x) {
+      write(c(as.character(round((i - 1) / n * 100)), '%', ' | ', x))
+      active <<- shown
+    },
+    clear = erase,
+    skip = function(x) {
+      erase()
+      write(c('Skipping ', x, '\n'), force = TRUE)
+    }
+  )
+}
+
 .fuse = function(blocks, input, quiet) {
   n = length(blocks)
   nms = vapply(blocks, function(x) x$options[['label']] %||% '', character(1))
   names(blocks) = nms
 
-  # a simple progress indicator: we need to know how many spaces we need to wipe
-  # out previous progress text of the form:
-  # xxx% | input_file#line1-line2 [label]
-  # ...4..3          1     1     .2     1
-  p_len = 4 + 3 + sum(nchar(input)) + 1 +
-    (sum(nchar(sprintf('%d', blocks[[n]]$lines))) + 1) + 2 + max(nchar(nms)) + 1
-  p_clr = paste0('\r', strrep(' ', p_len), '\r')  # a string to clear the progress
-  p_out = getOption('litedown.progress.output', stderr())
-  p_yes = FALSE; t0 = Sys.time(); td = getOption('litedown.progress.delay', 2)
-  p_bar = function(x) {
-    if (!quiet && (p_yes || Sys.time() - t0 > td)) {
-      cat(x, sep = '', file = p_out)
-      p_yes <<- TRUE
-    }
+  if (!quiet) {
+    # a simple progress indicator: we need to know how many spaces we need to wipe
+    # out previous progress text of the form:
+    # xxx% | input_file#line1-line2 [label]
+    # ...4..3          1     1     .2     1
+    extra = 1 + (sum(nchar(sprintf('%d', blocks[[n]]$lines))) + 1) +
+      2 + max(nchar(nms)) + 1
+    p = progress_bar(input, extra)
   }
   # if error occurs, print error location with a clickable file link
   k = 0  # when exiting, k should be n + 1
   on_error = function() {
     if (k > n) return()  # blocks have been successfully fused
-    p_bar(p_clr)
+    if (!quiet) p$clear()
     ansi_link(input)
     message('Quitting from ', get_loc(nms[k]))
   }
@@ -611,7 +636,7 @@ fiss = function(input, output = '.R', text = NULL) {
   res = character(n)
   for (i in seq_len(n)) {
     k = o[i]; b = blocks[[k]]; save_pos(b$lines)
-    p_bar(c(as.character(round((i - 1)/n * 100)), '%', ' | ', get_loc(nms[k])))
+    if (!quiet) p$update(i, n, get_loc(nms[k]))
     # record timing if requested
     if (!isFALSE(time <- timing_path())) t1 = Sys.time()
     res[k] = if (b$type == 'code_chunk') {
@@ -620,7 +645,7 @@ fiss = function(input, output = '.R', text = NULL) {
       one_string(fuse_text(b), '')
     }
     if (!isFALSE(time)) record_time(Sys.time() - t1, b$lines, nms[k])
-    p_bar(p_clr)
+    if (!quiet) p$clear()
     if (!is.null(.env$exit)) {
       res = c(res[seq_len(k)], .env$exit)
       .env$exit = NULL
@@ -857,7 +882,10 @@ fuse_code = function(x, blocks) {
       a = opts[[paste0('attr.', type)]]
       if (type == 'source') {
         # use engine name as class name when `a` is not provided
-        if (is.null(a)) a = paste0('.',  lang)
+        if (is.null(a)) a = c(
+          paste0('.', lang),
+          if (lang %in% names(diagram_js)) paste0('.', lang, '-source')
+        )
         # add line numbers
         if (is_roaming()) a = c(a, lineno_attr(NA, l1 + l2 - 1))
       } else {
@@ -1187,7 +1215,7 @@ reactor(
   tab.cap = NULL, tab.env = '.table', cap.pos = NULL,
   print = NULL, print.args = NULL, time = FALSE,
   code = NULL, file = NULL, child = NULL, purl = TRUE,
-  wd = NULL,
+  wd = NULL, compute = NULL,
   signif = 3, power = 6, dollar = NA
 )
 
@@ -1223,11 +1251,66 @@ eng_r = function(x, inline = FALSE, ...) {
     id = opts$label, rw = opts$cache.rw
   )
   # source references of the code point to the input file (for tracebacks)
-  # TODO: require xfun >= 0.62.8 (which has `src`) and remove the condition
-  if (!is.null(f <- .env$full_input) && !is.null(x$code_start) &&
-      'src' %in% names(formals(xfun::record)))
+  if (!is.null(f <- .env$full_input) && !is.null(x$code_start))
     args$src = list(file = f, line = x$code_start)
-  do.call(xfun::record, c(list(code = x$source, envir = fuse_env()), args))
+  if (is.null(compute <- opts$compute))
+    return(do.call(xfun::record, c(list(code = x$source, envir = fuse_env()), args)))
+  # routed chunk: delegate evaluation to the registered executor, which calls
+  # record_remote() in another process and returns its result bundle
+  ex = getOption('compute.executor')
+  if (!is.function(ex)) stop(
+    "the 'compute' chunk option requires a registered executor function; set ",
+    "one with options(compute.executor = ...); a future version of mirai will ",
+    "provide one"
+  )
+  out = ex(record_remote, x$source, args, profile = compute)
+  record_unpack(out, args$dev.path)
+}
+
+# the worker half of a routed chunk: records the chunk in the executing
+# process's global environment, so objects persist across chunks on the same
+# profile. Returns the results along with the plot file contents, so the host
+# can write figures even when the worker has a separate filesystem.
+record_remote = function(code, args) {
+  args = c(list(code = code, envir = globalenv()), args)
+  if (!is.character(args$dev.path)) return(list(res = do.call(xfun::record, args)))
+  cache_path = args$cache$path
+  cache_enabled = is.character(cache_path)
+  dir = if (cache_enabled) {
+    if (identical(cache_path, ':memory:')) tempdir() else cache_path
+  } else tempfile('litedown-fig-')
+  if (!cache_enabled) on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+  # Cache stores plot paths, so keep cached plots in its worker-side directory.
+  dir_create(dir)
+  args$dev.path = file.path(dir, basename(args$dev.path))
+  res = do.call(xfun::record, args)
+  plots = unlist(Filter(is_plot, res))
+  list(
+    res = res, files = if (length(plots)) basename(plots),
+    # The worker may not share its filesystem with the host.
+    blobs = lapply(plots, function(p) if (file.exists(p)) xfun::read_bin(p))
+  )
+}
+
+# the host half of a routed chunk: writes plot blobs into dirname(dev.path),
+# rewrites record_plot paths to their host-side locations, and returns res
+record_unpack = function(out, dev.path) {
+  res = out$res
+  files = out$files
+  if (!length(files) || !is.character(dev.path)) return(res)
+  dir = dirname(dev.path)
+  for (i in seq_along(files)) {
+    # blobs are absent for plots restored from the worker's cache
+    if (!is.null(blob <- out$blobs[[i]])) {
+      dir_create(dir)
+      writeBin(blob, file.path(dir, files[[i]]))
+    }
+  }
+  res[] = lapply(res, function(el) {
+    if (is_plot(el)) el[] = file.path(dir, basename(el))
+    el
+  })
+  res
 }
 
 # the Markdown engine: echo Markdown source verbatim, and also output it as-is
